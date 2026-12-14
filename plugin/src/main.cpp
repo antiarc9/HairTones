@@ -2,6 +2,7 @@
 #include "Compose.h"
 
 // Hair Tones 0.2.0: more than one colour in the hair of the player and of chosen NPCs (see docs/design.md).
+// 1.0.0: first release; the same code as 0.2.2.
 // 0.2.2: a change of a colour or a slider turns the look of that actor on (the player look starts off, and its on box was easy to miss).
 // 0.2.1: shapes that share one material object are handled as one (the second shape took this plugin's tint for the game colour: no fade);
 // each change of a look and of a shape's state goes to the log.
