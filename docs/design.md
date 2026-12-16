@@ -47,6 +47,32 @@ The F1 page **Hair Tones / Colours** (SKSE Menu Framework) changes the settings.
 
 Default modes: eyebrows are `off`. Hairlines, scalps and beards are `root`. All other hair shapes are `full`.
 
+## Shine
+
+The section "Shine" of the F1 page changes the material of the hair shapes of the selected actor. It is the "Natural hair" card of Lustre, for each actor.
+
+- **Shine on**: the values go into the hair materials every frame. Off puts the values of the hair mod back. The shine works with the colours on or off.
+- **Shine strength (x)**: times the hair's own specular scale (1.00 = as the hair mod made it).
+- **Shine tightness (x)**: times the hair's own specular power. Higher = a smaller, sharper highlight.
+- **Shine in hair colour**: 0 = the hair's own shine colour (mostly white), 1 = the shine in the hair colour (the tint of the material).
+- **Light wrap (soft)** and **Edge light (rim)**: only on hair that has a rim/soft texture (slot 2).
+- **Back light**: only on hair that has a back-light texture (slot 7).
+- A shape with the mode "Not changed" (eyebrows by default) gets no shine.
+- Keys of a look in the INI: `ShineOn`, `Shine`, `ShineTight`, `ShineColor`, `ShineWrap`, `ShineRim`, `ShineBack`.
+- The plugin reads the own values of a shape when it first finds the shape. A shape that shares its material with a known shape, or is a copy of one, takes the own values of that shape.
+- Lustre's Hair card changes the same values on the player. Use only one of the two on the player.
+
+## Presets
+
+A preset is a look with a name. The F1 page has a section "Presets" above the on box.
+
+- "Save as preset" saves the colours, the fade, the streaks and the shine of the selected actor under the name in the field "Preset name". An existing name is replaced.
+- A press on a preset button puts the preset on the selected actor. The look goes on. Press Save to keep it.
+- "Delete preset" removes the preset that was saved or used last.
+- A preset does not hold the on state, the shape modes, or the settings of the hair texture (hair roots in the texture, fade inside each strand group). The actor keeps its own values for these.
+- The presets are in `SKSE\Plugins\HairTones_presets.ini`, one `[Preset <name>]` section for each preset. The plugin makes the file. The install archive does not have this file, so an update does not replace it.
+- Only the F1 page reads and writes the presets, on its own thread.
+
 ## Limits
 
 - The fade follows the layout of the hair texture, not the shape of the head. A hairstyle with an unusual texture layout can show the fade in the wrong place.

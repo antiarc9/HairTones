@@ -2,6 +2,10 @@
 #include "Compose.h"
 
 // Hair Tones 0.2.0: more than one colour in the hair of the player and of chosen NPCs (see docs/design.md).
+// 1.1.0: presets: a look saved with a name (HairTones_presets.ini), put on any actor from the F1 page.
+//        Shine: the natural hair shine of Lustre (strength, tightness, colour, light wrap, edge light, back light), for each actor.
+//        Only shapes of the head and of wigs change by default; other shapes with the hair shader stay "Not changed" until the user selects a mode.
+//        Main hook offset 0xC38 for game version 1.7.99 and above, with a check for the call instruction.
 // 1.0.0: first release; the same code as 0.2.2.
 // 0.2.2: a change of a colour or a slider turns the look of that actor on (the player look starts off, and its on box was easy to miss).
 // 0.2.1: shapes that share one material object are handled as one (the second shape took this plugin's tint for the game colour: no fade);
@@ -29,6 +33,7 @@ namespace
     constexpr int kSlots = 32;
     constexpr double kLoadTimeout = 5.0;
     constexpr const char* kIniPath = "Data\\SKSE\\Plugins\\HairTones.ini";
+    constexpr const char* kPresetPath = "Data\\SKSE\\Plugins\\HairTones_presets.ini";
 
     enum Mode : int { kFull = 0, kRootOnly = 1, kOff = 2 };
     constexpr std::array<const char*, 3> kModeKey{ "full", "root", "off" };
@@ -38,9 +43,23 @@ namespace
     // ------------------------------------------------------------------ settings
     // The look of one actor. The key of the player is "player". The key of an NPC is "<plugin file>|<local form id>" of its base NPC
     // (or of its reference when the base is made at run time); "temp|<form id>" = a reference made at run time (not saved).
+    // The shine of the hair (the "Natural hair" card of Lustre). The values change the material of the hair shapes; 1.00 = as the hair mod made it.
+    struct Shine
+    {
+        bool on = false;
+        float strength = 1.0f;  // x the hair's own specular scale
+        float tight = 1.0f;     // x the hair's own specular power
+        float color = 0.5f;     // 0 = the hair's own shine colour (mostly white), 1 = the shine in the hair colour
+        float wrap = 0.0f;      // soft lighting (light wraps round the strands); needs the hair's slot 2 texture
+        float rim = 0.0f;       // rim light on the edges; needs the slot 2 texture
+        bool back = false;      // back light (sun behind the head); needs the slot 7 texture
+        bool operator==(const Shine&) const = default;
+    };
+
     struct Look
     {
         bool on = false;
+        Shine shine;
         bool rootFromGame = true;  // the root colour is the hair colour of the game (RaceMenu / the NPC's own)
         Params p;                  // p.root is the own root colour
         std::map<std::string, int> shapeMode;  // lower-case shape name -> Mode (only shapes the user changed)
@@ -95,12 +114,66 @@ namespace
         p.streakStrength = std::clamp(p.streakStrength, 0.0f, 1.0f);
         p.streakStart = std::clamp(p.streakStart, 0.0f, 1.0f);
         p.seed = std::clamp(p.seed, 0, 9999);
+        s.shine.strength = std::clamp(s.shine.strength, 0.0f, 4.0f);
+        s.shine.tight = std::clamp(s.shine.tight, 0.1f, 5.0f);
+        s.shine.color = std::clamp(s.shine.color, 0.0f, 1.0f);
+        s.shine.wrap = std::clamp(s.shine.wrap, 0.0f, 1.0f);
+        s.shine.rim = std::clamp(s.shine.rim, 0.0f, 1.0f);
     }
 
     void Clamp(Settings& s)
     {
         s.maxSize = std::clamp(s.maxSize, 256, 8192);
         for (auto& [key, look] : s.looks) Clamp(look);
+    }
+
+    // One "key=value" of a look. False = the key is not a key of a look.
+    bool ParseLookKey(Look& s, const std::string& key, const std::string& value)
+    {
+        auto num = [&](float fallback) {
+            try {
+                return std::stof(value);
+            } catch (...) {
+                return fallback;
+            }
+        };
+        auto flag = [&] { return num(0.0f) != 0.0f; };
+        auto& p = s.p;
+        if (key == "on") s.on = flag();
+        else if (key == "rootfromgame") s.rootFromGame = flag();
+        else if (key == "root") ParseColor(value, p.root);
+        else if (key == "tip") ParseColor(value, p.tip);
+        else if (key == "middle") ParseColor(value, p.mid);
+        else if (key == "middleon") p.midOn = flag();
+        else if (key == "fadestart") p.fadeStart = num(p.fadeStart);
+        else if (key == "fadeend") p.fadeEnd = num(p.fadeEnd);
+        else if (key == "rootat") {
+            const std::string v = Lower(value);
+            for (int i = 0; i < 4; ++i)
+                if (v == kDirText[i]) p.direction = i;
+        } else if (key == "pergroup") p.perGroup = flag();
+        else if (key == "streakson") p.streaksOn = flag();
+        else if (key == "streak") ParseColor(value, p.streak);
+        else if (key == "streakamount") p.streakAmount = num(p.streakAmount);
+        else if (key == "streakcount") p.streakCount = static_cast<int>(num(static_cast<float>(p.streakCount)));
+        else if (key == "streaksoft") p.streakSoft = num(p.streakSoft);
+        else if (key == "streakstrength") p.streakStrength = num(p.streakStrength);
+        else if (key == "streakstart") p.streakStart = num(p.streakStart);
+        else if (key == "seed") p.seed = static_cast<int>(num(static_cast<float>(p.seed)));
+        else if (key == "shineon") s.shine.on = flag();
+        else if (key == "shine") s.shine.strength = num(s.shine.strength);
+        else if (key == "shinetight") s.shine.tight = num(s.shine.tight);
+        else if (key == "shinecolor") s.shine.color = num(s.shine.color);
+        else if (key == "shinewrap") s.shine.wrap = num(s.shine.wrap);
+        else if (key == "shinerim") s.shine.rim = num(s.shine.rim);
+        else if (key == "shineback") s.shine.back = flag();
+        else if (key == "name") s.name = value;
+        else if (key.starts_with("shape.")) {
+            const std::string v = Lower(value);
+            for (int i = 0; i < 3; ++i)
+                if (v == kModeKey[i]) s.shapeMode[key.substr(6)] = i;
+        } else return false;
+        return true;
     }
 
     void LoadSettings()
@@ -120,49 +193,16 @@ namespace
                 else cur = &all.looks[kPlayer];
                 continue;
             }
-            Look& s = *cur;
             const auto eq = line.find('=');
             if (eq == std::string::npos) continue;
-            const std::string rawKey = Trim(line.substr(0, eq));
-            const std::string key = Lower(rawKey);
+            const std::string key = Lower(Trim(line.substr(0, eq)));
             const std::string value = Trim(line.substr(eq + 1));
-            auto num = [&](float fallback) {
+            if (key == "maxsize") {
                 try {
-                    return std::stof(value);
+                    all.maxSize = std::stoi(value);
                 } catch (...) {
-                    return fallback;
                 }
-            };
-            auto flag = [&] { return num(0.0f) != 0.0f; };
-            auto& p = s.p;
-            if (key == "on") s.on = flag();
-            else if (key == "rootfromgame") s.rootFromGame = flag();
-            else if (key == "root") ParseColor(value, p.root);
-            else if (key == "tip") ParseColor(value, p.tip);
-            else if (key == "middle") ParseColor(value, p.mid);
-            else if (key == "middleon") p.midOn = flag();
-            else if (key == "fadestart") p.fadeStart = num(p.fadeStart);
-            else if (key == "fadeend") p.fadeEnd = num(p.fadeEnd);
-            else if (key == "rootat") {
-                const std::string v = Lower(value);
-                for (int i = 0; i < 4; ++i)
-                    if (v == kDirText[i]) p.direction = i;
-            } else if (key == "pergroup") p.perGroup = flag();
-            else if (key == "streakson") p.streaksOn = flag();
-            else if (key == "streak") ParseColor(value, p.streak);
-            else if (key == "streakamount") p.streakAmount = num(p.streakAmount);
-            else if (key == "streakcount") p.streakCount = static_cast<int>(num(static_cast<float>(p.streakCount)));
-            else if (key == "streaksoft") p.streakSoft = num(p.streakSoft);
-            else if (key == "streakstrength") p.streakStrength = num(p.streakStrength);
-            else if (key == "streakstart") p.streakStart = num(p.streakStart);
-            else if (key == "seed") p.seed = static_cast<int>(num(static_cast<float>(p.seed)));
-            else if (key == "maxsize") all.maxSize = static_cast<int>(num(static_cast<float>(all.maxSize)));
-            else if (key == "name") s.name = value;
-            else if (key.starts_with("shape.")) {
-                const std::string v = Lower(value);
-                for (int i = 0; i < 3; ++i)
-                    if (v == kModeKey[i]) s.shapeMode[key.substr(6)] = i;
-            }
+            } else ParseLookKey(*cur, key, value);
         }
         Clamp(all);
         g_set = all;
@@ -171,23 +211,94 @@ namespace
                 ColorText(s.p.root), ColorText(s.p.tip), s.p.midOn, s.p.fadeStart, s.p.fadeEnd, kDirText[s.p.direction], s.p.streaksOn, s.p.streakAmount, s.p.streakCount, s.shapeMode.size());
     }
 
-    void WriteLook(std::ofstream& out, const Look& s)
+    // preset = only the colour style: no On, no RootAt / PerGroup (they belong to the hair texture), no shape rules.
+    void WriteLook(std::ofstream& out, const Look& s, bool preset = false)
     {
         const auto& p = s.p;
-        out << "On=" << (s.on ? 1 : 0) << "\n";
+        if (!preset) out << "On=" << (s.on ? 1 : 0) << "\n";
         out << "RootFromGame=" << (s.rootFromGame ? 1 : 0) << "\n";
         out << "Root=" << ColorText(p.root) << "\n";
         out << "Tip=" << ColorText(p.tip) << "\n";
         out << "MiddleOn=" << (p.midOn ? 1 : 0) << "\n";
         out << "Middle=" << ColorText(p.mid) << "\n";
         out << std::format("FadeStart={:.3f}\nFadeEnd={:.3f}\n", p.fadeStart, p.fadeEnd);
-        out << "RootAt=" << kDirText[p.direction] << "\n";
-        out << "PerGroup=" << (p.perGroup ? 1 : 0) << "\n";
+        if (!preset) {
+            out << "RootAt=" << kDirText[p.direction] << "\n";
+            out << "PerGroup=" << (p.perGroup ? 1 : 0) << "\n";
+        }
         out << "StreaksOn=" << (p.streaksOn ? 1 : 0) << "\n";
         out << "Streak=" << ColorText(p.streak) << "\n";
         out << std::format("StreakAmount={:.3f}\nStreakCount={}\nStreakSoft={:.3f}\nStreakStrength={:.3f}\nStreakStart={:.3f}\nSeed={}\n", p.streakAmount, p.streakCount, p.streakSoft,
             p.streakStrength, p.streakStart, p.seed);
+        out << std::format("ShineOn={}\nShine={:.3f}\nShineTight={:.3f}\nShineColor={:.3f}\nShineWrap={:.3f}\nShineRim={:.3f}\nShineBack={}\n", s.shine.on ? 1 : 0, s.shine.strength, s.shine.tight,
+            s.shine.color, s.shine.wrap, s.shine.rim, s.shine.back ? 1 : 0);
+        if (preset) return;
         for (const auto& [name, mode] : s.shapeMode) out << "Shape." << name << "=" << kModeKey[std::clamp(mode, 0, 2)] << "\n";
+    }
+
+    // ------------------------------------------------------------------ presets (used by the F1 page only, on its thread)
+    using Presets = std::map<std::string, Look>;
+
+    std::string PresetName(std::string s)
+    {
+        std::erase_if(s, [](unsigned char c) { return c == '[' || c == ']' || c == '=' || c == ';' || c < 32; });
+        s = Trim(s);
+        if (s.size() > 40) s = Trim(s.substr(0, 40));
+        return s;
+    }
+
+    Presets LoadPresets()
+    {
+        Presets all;
+        std::ifstream in(kPresetPath);
+        Look* cur = nullptr;
+        std::string line;
+        while (std::getline(in, line)) {
+            line = Trim(line);
+            if (line.empty() || line[0] == ';' || line[0] == '#') continue;
+            if (line[0] == '[') {
+                const auto close = line.find(']');
+                std::string section = Trim(line.substr(1, close == std::string::npos ? std::string::npos : close - 1));
+                if (Lower(section).starts_with("preset ")) section = PresetName(section.substr(7));
+                else section.clear();
+                cur = section.empty() ? nullptr : &all[section];
+                continue;
+            }
+            const auto eq = line.find('=');
+            if (!cur || eq == std::string::npos) continue;
+            ParseLookKey(*cur, Lower(Trim(line.substr(0, eq))), Trim(line.substr(eq + 1)));
+        }
+        for (auto& [name, look] : all) Clamp(look);
+        logger::info("Presets: {} in {}", all.size(), kPresetPath);
+        return all;
+    }
+
+    bool SavePresets(const Presets& all)
+    {
+        std::ofstream out(kPresetPath, std::ios::trunc);
+        if (!out) {
+            logger::error("Could not write {}", kPresetPath);
+            return false;
+        }
+        out << "; Hair Tones presets. The F1 page (Hair Tones / Colours) writes this file. One [Preset <name>] section per preset.\n";
+        out << "; A preset holds the colours, the fade, the streaks and the shine. It does not hold where the hair roots are in the texture.\n";
+        for (const auto& [name, look] : all) {
+            out << "\n[Preset " << name << "]\n";
+            WriteLook(out, look, true);
+        }
+        return out.good();
+    }
+
+    // Puts a preset on a look: the actor keeps its name, its on state, its shape rules and the texture settings of its hair.
+    void ApplyPreset(Look& look, const Look& preset)
+    {
+        const int direction = look.p.direction;
+        const bool perGroup = look.p.perGroup;
+        look.rootFromGame = preset.rootFromGame;
+        look.shine = preset.shine;
+        look.p = preset.p;
+        look.p.direction = direction;
+        look.p.perGroup = perGroup;
     }
 
     bool SaveSettings(const Settings& s)
@@ -205,6 +316,8 @@ namespace
         out << "; RootAt: where the hair roots are in the hair texture: top, bottom, left or right\n";
         out << "; PerGroup: 1 = the fade runs inside each strand group of the hair texture; 0 = over the whole texture\n";
         out << "; Shape.<name>=full | root | off: one line per hair shape that does not use its default\n";
+        out << "; ShineOn: 1 = the Shine values go into the hair. Shine, ShineTight: times the hair's own shine strength and tightness (1 = as the hair mod made it)\n";
+        out << "; ShineColor: 0 = white shine, 1 = shine in the hair colour. ShineWrap, ShineRim, ShineBack: light wrap, edge light, back light (only on hair that has the textures)\n";
         out << "[Player]\n";
         if (auto it = s.looks.find(kPlayer); it != s.looks.end()) WriteLook(out, it->second);
         else WriteLook(out, Look{});
@@ -217,18 +330,21 @@ namespace
         return out.good();
     }
 
-    int DefaultMode(const std::string& lowerName)
+    // notHair = a shape with the hair shader that is not a part of the head or of a wig (for example transparent cloth).
+    // It stays "Not changed" until the user selects a different mode for it.
+    int DefaultMode(const std::string& lowerName, bool notHair = false)
     {
+        if (notHair) return kOff;
         if (lowerName.find("brow") != std::string::npos) return kOff;
         for (const char* word : { "hairline", "scalp", "beard", "stubble", "mustache", "moustache" })
             if (lowerName.find(word) != std::string::npos) return kRootOnly;
         return kFull;
     }
 
-    int ModeOf(const Look& s, const std::string& lowerName)
+    int ModeOf(const Look& s, const std::string& lowerName, bool notHair = false)
     {
         if (auto it = s.shapeMode.find(lowerName); it != s.shapeMode.end()) return it->second;
-        return DefaultMode(lowerName);
+        return DefaultMode(lowerName, notHair);
     }
 
     // ------------------------------------------------------------------ worker (decode + compose)
@@ -531,6 +647,7 @@ namespace
     {
         RE::NiPointer<RE::BSGeometry> shape;
         std::string name, lowerName;
+        bool notHair = false;  // not a part of the head or of a wig
         std::string path;  // game path of its own diffuse texture
         RE::NiPointer<RE::NiSourceTexture> ownDiffuse;
         RE::NiColor gameTint{ 1.0f, 1.0f, 1.0f };
@@ -538,6 +655,13 @@ namespace
         bool tintSet = false;
         bool seen = false;  // found in the last scan
         int slot = -1;
+        // shine: the shape's own values
+        float ownPower = 1.0f, ownScale = 1.0f, ownRolloff = 0.0f, ownRimPower = 0.0f;
+        RE::NiColor ownSpecular{ 1.0f, 1.0f, 1.0f };
+        bool ownSoft = false, ownRim = false, ownBack = false;
+        bool hasSlot2 = false, hasSlot7 = false;
+        bool shineTouched = false;  // the Shine values are in the material
+        int shineFlags = -1;        // the flag state written last (bit mask), -1 = none
         std::string actorKey;
         std::string status, loggedStatus;
     };
@@ -548,6 +672,7 @@ namespace
     {
         std::string actorKey, name, lowerName, file, status;
         int mode = kFull;
+        bool slot2 = false, slot7 = false, notHair = false;
     };
     std::vector<ShapeRow> g_rows;  // for the menu (under g_uiMutex)
 
@@ -644,9 +769,90 @@ namespace
         h.slot = -1;
     }
 
+    // ------------------------------------------------------------------ shine (from Lustre's "Natural hair" card)
+    void RestoreShine(HairShape& h)
+    {
+        if (!h.shineTouched) return;
+        auto* lighting = h.shape && h.shape->parent ? h.shape->lightingShaderProp_cast() : nullptr;
+        auto* m = lighting ? HairMaterial(h.shape.get()) : nullptr;
+        if (m) {
+            m->specularPower = h.ownPower;
+            m->specularColorScale = h.ownScale;
+            m->specularColor = h.ownSpecular;
+            m->subSurfaceLightRolloff = h.ownRolloff;
+            m->rimLightPower = h.ownRimPower;
+            if (h.shineFlags >= 0) {
+                lighting->SetFlags(RE::BSShaderProperty::EShaderPropertyFlag8::kSoftLighting, h.ownSoft);
+                lighting->SetFlags(RE::BSShaderProperty::EShaderPropertyFlag8::kRimLighting, h.ownRim);
+                lighting->SetFlags(RE::BSShaderProperty::EShaderPropertyFlag8::kBackLighting, h.ownBack);
+                lighting->DoClearRenderPasses();
+            }
+        }
+        h.shineTouched = false;
+        h.shineFlags = -1;
+    }
+
+    // Every frame: the Shine values into the material (an SMP or a RaceMenu refresh may write the hair mod's values back).
+    void ApplyShine(HairShape& h, const Shine& sh)
+    {
+        auto* lighting = h.shape->lightingShaderProp_cast();
+        auto* m = lighting ? HairMaterial(h.shape.get()) : nullptr;
+        if (!m) return;
+        m->specularColorScale = h.ownScale * sh.strength;
+        m->specularPower = std::max(1.0f, h.ownPower * sh.tight);
+        const auto& tc = m->tintColor;
+        const float hi = std::max({ tc.red, tc.green, tc.blue, 1e-3f });
+        const RE::NiColor hair{ tc.red / hi, tc.green / hi, tc.blue / hi };
+        const float k = sh.color;
+        m->specularColor = RE::NiColor{ h.ownSpecular.red * (1 - k) + hair.red * k, h.ownSpecular.green * (1 - k) + hair.green * k, h.ownSpecular.blue * (1 - k) + hair.blue * k };
+        const bool wrapOn = h.hasSlot2 && sh.wrap > 0.001f;
+        const bool rimOn = h.hasSlot2 && sh.rim > 0.001f;
+        const bool soft = h.ownSoft || wrapOn;
+        const bool rim = h.ownRim || rimOn;
+        const bool back = h.ownBack || (h.hasSlot7 && sh.back);
+        m->subSurfaceLightRolloff = wrapOn ? std::max(h.ownRolloff, sh.wrap) : h.ownRolloff;
+        m->rimLightPower = rimOn ? 1.0f + (1.0f - sh.rim) * 6.0f : h.ownRimPower;  // low power = a wide bright rim
+        const int flags = (soft ? 1 : 0) | (rim ? 2 : 0) | (back ? 4 : 0);
+        if (flags != h.shineFlags) {
+            lighting->SetFlags(RE::BSShaderProperty::EShaderPropertyFlag8::kSoftLighting, soft);
+            lighting->SetFlags(RE::BSShaderProperty::EShaderPropertyFlag8::kRimLighting, rim);
+            lighting->SetFlags(RE::BSShaderProperty::EShaderPropertyFlag8::kBackLighting, back);
+            lighting->DoClearRenderPasses();
+            h.shineFlags = flags;
+            logger::info("Shine '{}' of '{}': flags soft {} rim {} back {}", h.name, h.actorKey, soft, rim, back);
+        }
+        h.shineTouched = true;
+    }
+
     void RestoreAll()
     {
-        for (auto& h : g_shapes) Restore(h);
+        for (auto& h : g_shapes) {
+            Restore(h);
+            RestoreShine(h);
+        }
+    }
+
+    // Clothing mods use the hair tint shader for transparent cloth. Hair = a shape of the head (hair, beard, brows), or a shape of a worn
+    // item that has the hair slot (31) or the long hair slot (41) and not the body slot (32): a wig.
+    bool IsHairOfActor(RE::Actor* actor, RE::BSGeometry* g, std::string& why)
+    {
+        auto* face = actor->GetFaceNodeSkinned();
+        const auto& biped = actor->GetBiped(false);
+        for (RE::NiAVObject* p = g; p; p = p->parent) {
+            if (face && p == face) return true;
+            if (!biped) continue;
+            for (std::uint32_t i = 0; i < RE::BIPED_OBJECTS::kEditorTotal; ++i) {
+                const auto& object = biped->objects[i];
+                if (object.partClone.get() != p) continue;
+                using Slot = RE::BGSBipedObjectForm::BipedObjectSlot;
+                auto* armor = object.item ? object.item->As<RE::TESObjectARMO>() : nullptr;
+                if (armor && (armor->HasPartOf(Slot::kHair) || armor->HasPartOf(Slot::kLongHair)) && !armor->HasPartOf(Slot::kBody)) return true;
+                why = std::format("part of the worn item '{}' ({:08X}), which is not a wig", armor ? armor->GetName() : "?", object.item ? object.item->GetFormID() : 0);
+                return false;
+            }
+        }
+        why = "not a part of the head or of a wig";
+        return false;
     }
 
     void ScanActor(RE::Actor* actor, const std::string& actorKey)
@@ -661,10 +867,19 @@ namespace
                 it->actorKey = actorKey;
                 return RE::BSVisit::BSVisitControl::kContinue;
             }
+            std::string why;
+            const bool notHair = !IsHairOfActor(actor, g, why);
+            if (notHair) {
+                static std::unordered_set<std::string> skipped;
+                const std::string shapeName = g->name.c_str() ? g->name.c_str() : "";
+                if (skipped.insert(actorKey + "|" + shapeName).second)
+                    logger::info("Shape '{}' of '{}' is not hair ({}): not changed unless a mode is selected for it", shapeName, actorKey, why);
+            }
             HairShape h;
             h.seen = true;
             h.actorKey = actorKey;
             h.shape.reset(g);
+            h.notHair = notHair;
             h.name = g->name.c_str() ? g->name.c_str() : "";
             h.lowerName = Lower(h.name);
             auto set = m->GetTextureSet();
@@ -681,10 +896,40 @@ namespace
             } else {
                 h.ownDiffuse = m->diffuseTexture;
             }
+            h.hasSlot2 = m->rimSoftLightingTexture != nullptr;
+            h.hasSlot7 = m->specularBackLightingTexture != nullptr;
+            // The shape's own shine values. A material that already has this plugin's Shine values (shared with a known shape, or a copy of one)
+            // takes the own values of that shape.
+            const auto donor = std::ranges::find_if(g_shapes, [&](const HairShape& o) {
+                if (!o.shineTouched) return false;
+                if (o.shape && o.shape->parent && HairMaterial(o.shape.get()) == m) return true;
+                return carriesOurs && o.actorKey == actorKey && o.name == h.name;
+            });
+            if (donor != g_shapes.end()) {
+                h.ownPower = donor->ownPower;
+                h.ownScale = donor->ownScale;
+                h.ownSpecular = donor->ownSpecular;
+                h.ownRolloff = donor->ownRolloff;
+                h.ownRimPower = donor->ownRimPower;
+                h.ownSoft = donor->ownSoft;
+                h.ownRim = donor->ownRim;
+                h.ownBack = donor->ownBack;
+            } else if (auto* lighting = g->lightingShaderProp_cast()) {
+                using F = RE::BSShaderProperty::EShaderPropertyFlag;
+                h.ownPower = m->specularPower;
+                h.ownScale = m->specularColorScale;
+                h.ownSpecular = m->specularColor;
+                h.ownRolloff = m->subSurfaceLightRolloff;
+                h.ownRimPower = m->rimLightPower;
+                h.ownSoft = lighting->flags.any(F::kSoftLighting);
+                h.ownRim = lighting->flags.any(F::kRimLighting);
+                h.ownBack = lighting->flags.any(F::kBackLighting);
+            }
             static std::unordered_set<std::string> logged;
             if (logged.insert(actorKey + "|" + h.name + "|" + h.path).second)
-                logger::info("Hair shape '{}' of '{}': texture '{}', game tint ({:.3f},{:.3f},{:.3f}), default mode '{}'{}", h.name, actorKey, h.path, h.gameTint.red, h.gameTint.green, h.gameTint.blue,
-                    kModeKey[DefaultMode(h.lowerName)], carriesOurs ? " (arrived with a Hair Tones texture)" : "");
+                logger::info("Hair shape '{}' of '{}': texture '{}', game tint ({:.3f},{:.3f},{:.3f}), default mode '{}'{}; shine power {:.1f} scale {:.2f} soft {} rim {} back {} slot2 {} slot7 {}{}", h.name,
+                    actorKey, h.path, h.gameTint.red, h.gameTint.green, h.gameTint.blue, kModeKey[DefaultMode(h.lowerName, h.notHair)], carriesOurs ? " (arrived with a Hair Tones texture)" : "", h.ownPower, h.ownScale,
+                    h.ownSoft, h.ownRim, h.ownBack, h.hasSlot2, h.hasSlot7, donor != g_shapes.end() ? " (own values from a known shape)" : "");
             g_shapes.push_back(std::move(h));
             return RE::BSVisit::BSVisitControl::kContinue;
         });
@@ -715,6 +960,7 @@ namespace
         std::erase_if(g_shapes, [](HairShape& h) {
             if (h.seen && h.shape && h.shape->parent) return false;
             Restore(h);
+            RestoreShine(h);
             return true;
         });
 
@@ -756,7 +1002,7 @@ namespace
             if (!m) continue;
             const auto found = g_set.looks.find(h.actorKey);
             const Look* look = found != g_set.looks.end() && found->second.on ? &found->second : nullptr;
-            const int mode = look ? ModeOf(*look, h.lowerName) : kOff;
+            const int mode = look ? ModeOf(*look, h.lowerName, h.notHair) : kOff;
             if (auto it = std::ranges::find_if(groups, [&](const Group& g) { return g.material == m; }); it != groups.end()) {
                 ++it->size;
                 if (mode < it->mode) {  // kFull < kRootOnly < kOff
@@ -786,6 +1032,21 @@ namespace
                 h.status = lead.status;
                 h.loggedStatus = lead.status;
             }
+        }
+
+        // Shine: a material gets it when one of its shapes wants it (a shape with the mode "not changed", eyebrows by default, does not).
+        std::vector<std::pair<RE::BSLightingShaderMaterialHairTint*, const Shine*>> shiny;
+        for (auto& h : g_shapes) {
+            auto* m = h.shape && h.shape->parent ? HairMaterial(h.shape.get()) : nullptr;
+            const auto found = g_set.looks.find(h.actorKey);
+            if (!m || found == g_set.looks.end() || !found->second.shine.on || ModeOf(found->second, h.lowerName, h.notHair) == kOff) continue;
+            if (std::ranges::none_of(shiny, [&](const auto& e) { return e.first == m; })) shiny.emplace_back(m, &found->second.shine);
+        }
+        for (auto& h : g_shapes) {
+            auto* m = h.shape && h.shape->parent ? HairMaterial(h.shape.get()) : nullptr;
+            if (!m) continue;
+            if (auto it = std::ranges::find_if(shiny, [&](const auto& e) { return e.first == m; }); it != shiny.end()) ApplyShine(h, *it->second);
+            else RestoreShine(h);
         }
     }
 
@@ -873,8 +1134,11 @@ namespace
             const auto cut = h.path.find_last_of('\\');
             r.file = cut == std::string::npos ? h.path : h.path.substr(cut + 1);
             r.status = h.status;
+            r.slot2 = h.hasSlot2;
+            r.slot7 = h.hasSlot7;
             const auto found = g_set.looks.find(h.actorKey);
-            r.mode = found != g_set.looks.end() ? ModeOf(found->second, h.lowerName) : DefaultMode(h.lowerName);
+            r.notHair = h.notHair;
+            r.mode = found != g_set.looks.end() ? ModeOf(found->second, h.lowerName, h.notHair) : DefaultMode(h.lowerName, h.notHair);
             if (std::ranges::none_of(rows, [&](const ShapeRow& o) { return o.actorKey == r.actorKey && o.lowerName == r.lowerName; })) rows.push_back(std::move(r));
         }
         std::scoped_lock lock(g_uiMutex);
@@ -890,6 +1154,7 @@ namespace
                     const auto old = g_set.looks.find(key);
                     if (old == g_set.looks.end()) logger::info("Menu: new look '{}' ({}), on {}", key, look.name, look.on);
                     else if (old->second.on != look.on) logger::info("Menu: look '{}' on {}", key, look.on);
+                    else if (old->second.shine.on != look.shine.on) logger::info("Menu: look '{}' shine on {}", key, look.shine.on);
                     else if (old->second.shapeMode != look.shapeMode) logger::info("Menu: look '{}': a shape mode changed ({} rules)", key, look.shapeMode.size());
                 }
                 for (const auto& [key, look] : g_set.looks)
@@ -932,6 +1197,7 @@ namespace
         using FInt = void (*)(int);
         using FVoid = void (*)();
         using FAddSectionItem = void (*)(const char*, void(__stdcall*)());
+        using FInputText = bool (*)(const char*, char*, std::size_t, int, void*, void*);
 
         FCheckbox Checkbox;
         FSliderFloat SliderFloat;
@@ -944,6 +1210,7 @@ namespace
         FText1 SeparatorText;
         FInt PushID;
         FVoid PopID;
+        FInputText InputText;  // optional: without it a preset gets a number as its name
 
         template <class T>
         bool Bind(HMODULE module, T& out, const char* name)
@@ -1029,6 +1296,67 @@ namespace
             }
             if (selected.starts_with("temp|")) Gui::TextDisabled("%s", "The game made this NPC at run time: Save does not keep its look.");
         }
+        bool presetApplied = false;
+        {
+            static Presets presets;
+            static bool presetsLoaded = false;
+            static char nameBuf[48] = "";
+            static std::string current;       // the preset saved or used last
+            static std::string presetStatus;
+            if (!presetsLoaded) {
+                presets = LoadPresets();
+                presetsLoaded = true;
+            }
+            Gui::SeparatorText("Presets");
+            if (presets.empty()) Gui::TextDisabled("%s", "No preset yet. Set the colours below, give them a name here, and press \"Save as preset\".");
+            int pid = 2000;
+            bool first = true;
+            for (const auto& [name, preset] : presets) {
+                if (!first) Gui::SameLine(0.0f, -1.0f);
+                first = false;
+                Gui::PushID(++pid);
+                if (Gui::Button((current == name ? "> " + name : name).c_str(), Gui::Vec2{ 0, 0 })) {
+                    ApplyPreset(look, preset);
+                    current = name;
+                    strncpy_s(nameBuf, name.c_str(), _TRUNCATE);
+                    presetStatus = std::format("Preset '{}' is on this actor. Press Save to keep it.", name);
+                    presetApplied = true;
+                }
+                Gui::PopID();
+            }
+            if (Gui::InputText) Gui::InputText("Preset name", nameBuf, sizeof(nameBuf), 0, nullptr, nullptr);
+            if (Gui::Button("Save as preset", Gui::Vec2{ 0, 0 })) {
+                std::string name = PresetName(nameBuf);
+                if (name.empty() && !Gui::InputText) {
+                    for (int n = 1; n < 1000 && (name.empty() || presets.contains(name)); ++n) name = std::format("Preset {}", n);
+                }
+                if (name.empty()) presetStatus = "Type a name for the preset first.";
+                else {
+                    const bool replaced = presets.contains(name);
+                    Look copy = look;
+                    copy.shapeMode.clear();
+                    copy.name.clear();
+                    presets[name] = copy;
+                    current = name;
+                    const bool ok = SavePresets(presets);
+                    presetStatus = !ok ? "Could not save the preset (see HairTones.log)." : std::format("Preset '{}' {}.", name, replaced ? "replaced" : "saved");
+                    logger::info("Presets: '{}' {} ({} presets)", name, replaced ? "replaced" : "saved", presets.size());
+                }
+            }
+            if (!current.empty() && presets.contains(current)) {
+                Gui::SameLine(0.0f, -1.0f);
+                if (Gui::Button(std::format("Delete preset '{}'###delpreset", current).c_str(), Gui::Vec2{ 0, 0 })) {
+                    presets.erase(current);
+                    const bool ok = SavePresets(presets);
+                    presetStatus = !ok ? "Could not save the presets (see HairTones.log)." : std::format("Preset '{}' deleted.", current);
+                    logger::info("Presets: '{}' deleted ({} presets)", current, presets.size());
+                    current.clear();
+                }
+            }
+            if (!presetStatus.empty()) Gui::TextDisabled("%s", presetStatus.c_str());
+        }
+        changed |= presetApplied;
+
         const bool onToggled = Gui::Checkbox("Hair Tones on for this actor", &look.on);
         changed |= onToggled;
         if (!look.on) {
@@ -1063,6 +1391,34 @@ namespace
             changed |= Gui::SliderInt("Pattern", &p.seed, 0, 999, "%d", 0);
         }
 
+        bool shineChanged = false;
+        Gui::SeparatorText("Shine");
+        {
+            auto& sh = look.shine;
+            bool slot2 = false, slot7 = false, anyShape = false;
+            for (const auto& r : rows) {
+                if (r.actorKey != selected || r.mode == kOff) continue;
+                anyShape = true;
+                slot2 |= r.slot2;
+                slot7 |= r.slot7;
+            }
+            shineChanged |= Gui::Checkbox("Shine on", &sh.on);
+            if (sh.on) {
+                shineChanged |= Gui::SliderFloat("Shine strength (x)", &sh.strength, 0.0f, 4.0f, "%.2f", 0);
+                shineChanged |= Gui::SliderFloat("Shine tightness (x)", &sh.tight, 0.1f, 5.0f, "%.2f", 0);
+                shineChanged |= Gui::SliderFloat("Shine in hair colour", &sh.color, 0.0f, 1.0f, "%.2f", 0);
+                if (slot2 || !anyShape) {
+                    shineChanged |= Gui::SliderFloat("Light wrap (soft)", &sh.wrap, 0.0f, 1.0f, "%.2f", 0);
+                    shineChanged |= Gui::SliderFloat("Edge light (rim)", &sh.rim, 0.0f, 1.0f, "%.2f", 0);
+                } else {
+                    Gui::TextDisabled("%s", "Light wrap and edge light: this hair has no rim/soft texture (slot 2).");
+                }
+                if (slot7 || !anyShape) shineChanged |= Gui::Checkbox("Back light (sun behind the head)", &sh.back);
+                else Gui::TextDisabled("%s", "Back light: this hair has no back-light texture (slot 7).");
+                Gui::TextDisabled("%s", "1.00 = as the hair mod made it. The shine works with the colours on or off.");
+            }
+        }
+
         Gui::SeparatorText("Hair shapes of this actor");
         if (std::ranges::none_of(rows, [&](const ShapeRow& r) { return r.actorKey == selected; })) Gui::TextDisabled("%s", "No hair shape found (the actor is not loaded, or has no hair).");
         id = 0;
@@ -1071,20 +1427,21 @@ namespace
             Gui::PushID(++id);
             if (Gui::Button(std::format("{}###mode", kModeText[std::clamp(r.mode, 0, 2)]).c_str(), Gui::Vec2{ 150, 0 })) {
                 const int next = (r.mode + 1) % 3;
-                if (next == DefaultMode(r.lowerName)) look.shapeMode.erase(r.lowerName);
+                if (next == DefaultMode(r.lowerName, r.notHair)) look.shapeMode.erase(r.lowerName);
                 else look.shapeMode[r.lowerName] = next;
                 changed = true;
             }
             Gui::SameLine(0.0f, -1.0f);
-            Gui::TextUnformatted(std::format("{}  ({})", r.name, r.file).c_str(), nullptr);
+            Gui::TextUnformatted(std::format("{}  ({}){}", r.name, r.file, r.notHair ? "  [not hair: clothing?]" : "").c_str(), nullptr);
             Gui::SameLine(0.0f, 12.0f);
             Gui::TextDisabled("%s", r.status.c_str());
             Gui::PopID();
         }
         Gui::TextDisabled("%s", "Press a mode button to change what a shape gets. Changes show at once. Press Save to keep them.");
+        Gui::TextDisabled("%s", "[not hair] = a shape that is not on the head or in a wig slot. For a wig, select Fade + streaks. For clothing, keep Not changed.");
 
-        if (changed) {
-            if (!onToggled && !look.on) look.on = true;  // a changed value shows at once
+        if (changed && !onToggled && !look.on) look.on = true;  // a changed colour value shows at once (a Shine value does not turn the colours on)
+        if (changed || shineChanged) {
             std::scoped_lock lock(g_uiMutex);
             g_pending = ui;
             g_hasPending = true;
@@ -1111,6 +1468,7 @@ namespace
         ok &= Gui::Bind(module, Gui::SeparatorText, "igSeparatorText");
         ok &= Gui::Bind(module, Gui::PushID, "igPushID_Int");
         ok &= Gui::Bind(module, Gui::PopID, "igPopID");
+        Gui::Bind(module, Gui::InputText, "igInputText");
         if (!ok) {
             logger::warn("Menu: a function is missing; no F1 page");
             return;
@@ -1156,8 +1514,19 @@ namespace
         ResolveLooks();
         std::thread(WorkerLoop).detach();
         REL::Relocation<std::uintptr_t> update{ REL::RelocationID(35565, 36564) };
-        MainUpdateHook::func = SKSE::GetTrampoline().write_call<5>(update.address() + REL::VariantOffset(0x748, 0xC26, 0x7EE).offset(), MainUpdateHook::thunk);
-        logger::info("Main update hook installed");
+        // The call moved in the AE function from game version 1.7.99.
+        std::ptrdiff_t offset = REL::VariantOffset(0x748, 0xC26, 0x7EE).offset();
+        if (REL::Module::IsAE() && REL::Module::get().version() >= SKSE::RUNTIME_SSE_1_7_99)
+            offset = 0xC38;
+        const std::uintptr_t target = update.address() + offset;
+        const auto opcode = *reinterpret_cast<const std::uint8_t*>(target);
+        if (opcode != 0xE8) {
+            logger::error("Main update hook NOT installed: byte {:02X} at offset {:X} is not a call (game {})",
+                opcode, offset, REL::Module::get().version().string());
+            return;
+        }
+        MainUpdateHook::func = SKSE::GetTrampoline().write_call<5>(target, MainUpdateHook::thunk);
+        logger::info("Main update hook installed at offset {:X}", offset);
     }
 
     void OnMessage(SKSE::MessagingInterface::Message* message)

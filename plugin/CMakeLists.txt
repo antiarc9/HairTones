@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.21)
 
-project(HairTones VERSION 1.0.0 LANGUAGES CXX)
+project(HairTones VERSION 1.1.0 LANGUAGES CXX)
 
 # CommonLibSSE-NG 7.2.0, copied from Lustre (plugin/lib).
 set(BUILD_TESTS OFF CACHE BOOL "Disable CommonLibSSE tests" FORCE)

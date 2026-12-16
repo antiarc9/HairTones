@@ -12,6 +12,8 @@ Hair Tones is an SKSE plugin for Skyrim SE 1.5.97 that gives hair more than one 
 - The fade runs inside each strand group of the hair texture, so it works with hair textures that hold many strand groups
 - A look for each actor: the player, and NPCs picked from a list of the NPCs near you (the NPC in the crosshair comes first)
 - A mode for each hair shape: fade + streaks, root colour only, or not changed (eyebrows, hairlines and beards have fitting defaults)
+- Shine: strength, tightness and colour of the hair shine, light wrap, edge light and back light (the natural hair settings of Lustre), for each actor
+- Presets: a look saved with a name (`HairTones_presets.ini`), put on any actor from the menu
 - F1 menu: changes show at once, save to INI
 - Built on CommonLibSSE-NG; DDS decoding with DirectXTex (BC7 included)
 
